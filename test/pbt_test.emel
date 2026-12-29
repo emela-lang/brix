@@ -207,3 +207,106 @@ fn distinguishes_errors_and_generator_bugs() {
     "invalid config",
   )
 }
+
+@test
+fn generator_size_is_inclusive() {
+  gen = Gen.constant(1)
+  (tree, _) = Gen.sample(gen, 1, 1000)
+  assert tree.value == 1
+  assert String.contains(
+    defect(|| {
+      Gen.sample(gen, 1, -1)
+      ()
+    }),
+    "size must be",
+  )
+  assert String.contains(
+    defect(|| {
+      Gen.sample(gen, 1, 1001)
+      ()
+    }),
+    "size must be",
+  )
+}
+
+@test
+fn integer_samples_are_reproducible_across_targets() {
+  # xorshift32 from the zero seed replacement 0x6d2b79f5.
+  assert Gen.next(0) == 1085196063
+  (negative, _) = Gen.sample(Gen.int(), 8, 0)
+  (positive, _) = Gen.sample(Gen.int(), 1, 0)
+  (minimum, _) = Gen.sample(Gen.int(), 19, 0)
+  assert negative.value == -1
+  assert positive.value == 1
+  assert minimum.value == 0 - 2147483647 - 1
+  assert List.map(positive.children(), |t| t.value) == [0]
+  # The second draw is 2499909283 unsigned, or 3 modulo 11.
+  (bounded, _) = Gen.sample(Gen.int_between(10, 20), 37, 0)
+  assert bounded.value == 13
+}
+
+@test
+fn integer_shrinks_halve_the_distance_to_the_nearest_bound() {
+  (tree, _) = Gen.sample(Gen.int_between(10, 18), 1, 0)
+  assert tree.value == 18
+  assert List.map(tree.children(), |t| t.value) == [10, 14, 16, 17]
+}
+
+@test
+fn list_length_and_seed_follow_the_draws() {
+  gen = Gen.list(Gen.constant(7))
+  (empty, rest) = Gen.sample(gen, 8, 4)
+  assert empty.value == []
+  assert rest == Gen.next(8)
+  (one, next) = Gen.sample(gen, 1, 4)
+  assert one.value == [7]
+  assert next == Gen.next(Gen.next(1))
+  # (811107 >> 1) modulo 5 gives three elements.
+  (many, _) = Gen.sample(gen, 3, 4)
+  assert many.value == [7, 7, 7]
+}
+
+@test
+fn config_defaults_and_limits() {
+  cfg = Property.config()
+  assert cfg.seed == 20261013
+  assert cfg.cases == 100
+  assert cfg.max_size == 100
+  assert cfg.shrink_limit == 1000
+  check = |size, limit| {
+    Property.check_with(
+      Gen.constant(1),
+      Property.Config(cases: 1, max_size: size, shrink_limit: limit, ..cfg),
+      |n| (),
+    )
+  }
+  check(0, 0)
+  check(1000, 1)
+  assert String.contains(defect(|| check(-1, 1)), "invalid config")
+  assert String.contains(defect(|| check(1001, 1)), "invalid config")
+  assert String.contains(defect(|| check(1, -1)), "invalid config")
+}
+
+@test
+fn passing_candidates_also_spend_the_shrink_budget() {
+  gen = Gen(|seed, size| (Tree(9, || [Gen.leaf(0), Gen.leaf(5)]), seed))
+  cfg = Property.Config(shrink_limit: 1, ..Property.config())
+  msg = defect(|| Property.check_with(gen, cfg, |n| assert n < 5))
+  assert String.contains(msg, "counterexample: 9")
+  assert String.contains(msg, "shrink_attempts=1 limit=1")
+}
+
+@test
+fn every_immediate_shrink_stays_in_range_and_moves_towards_zero() {
+  [(-11, -3), (-5, 7), (0, 0), (2, 9)].each(|(low, high)| {
+    gen = Gen.int_between(low, high)
+    List.range(1, 33).each(|seed| {
+      (tree, _) = Gen.sample(gen, seed, 0)
+      assert low <= tree.value && tree.value <= high
+      tree.children().each(|child| {
+        assert low <= child.value && child.value <= high
+        assert child.value * child.value < tree.value * tree.value
+      })
+    })
+  })
+}
