@@ -1,3 +1,7 @@
+import Std.Cause
+import Std.Cause.{Die, Fail}
+import Std.Exit.{Failure, Success}
+
 ## Requires Some and returns its contents for subsequent ordinary assertions.
 pub fn some[A](value: Option[A]) -> A {
   value match {
@@ -12,4 +16,58 @@ pub fn none[A: Show](value: Option[A]) -> () {
     None    -> ()
     Some(x) -> panic("Assert.none: expected None, got Some(#{inspect(x)})")
   }
+}
+
+## Requires `actual` to be at most `within` away from `expected`. NaN is not near anything.
+pub fn near(actual: Float, expected: Float, within: Float) -> () {
+  away = Float.abs(actual - expected)
+  # Equal infinities are NaN away from each other.
+  if actual != expected && !(away <= within) {
+    panic("Assert.near: expected #{expected} within #{within}, got #{actual} (#{away} away)")
+  }
+}
+
+## Requires `text` to contain `part`; displays the whole text otherwise.
+pub fn contains(text: String, part: String) -> () {
+  if !text.contains(part) {
+    panic("Assert.contains: expected text containing #{inspect(part)}, got #{inspect(text)}")
+  }
+}
+
+## Requires `f` to end with a defect and returns its message for subsequent ordinary assertions.
+pub fn defect[A, E, R](f: fn() -> A fails E uses { R }) -> String uses { R } {
+  Exit.attempt(f) match {
+    Success(_) -> panic("Assert.defect: expected a defect, got a value")
+    Failure(cause) -> Cause.kind(cause) match {
+      Fail -> panic("Assert.defect: expected a defect, got #{Cause.to_string(cause)}")
+      # The text of a defect is its message after one `defect: `.
+      Die  -> Cause.to_string(cause).split("defect: ").drop(1).join("defect: ")
+    }
+  }
+}
+
+## `List.each` for a table of cases: requires `f` to succeed on every case, and displays the index,
+## the value and the reason of all that failed instead of stopping at the first. Fails if there are
+## no cases.
+pub fn each[A: Show, E, R](cases: List[A], f: fn(A) -> () fails E uses { R }) -> () uses { R } {
+  if cases.is_empty() {
+    panic("Assert.each: no cases")
+  }
+  failures = cases.enumerate().filter_map(
+    |(index, case)| Exit.attempt(|| f(case)) match {
+      Success(_)     -> None
+      Failure(cause) -> Some("  case #{index}: #{inspect(case)}\n#{indent(Cause.to_string(cause))}")
+    },
+  )
+  if !failures.is_empty() {
+    panic(
+      "Assert.each: #{failures.length()} of #{cases.length()} cases failed\n#{failures.join("\n")}",
+    )
+  }
+}
+
+# Nests a reason under its case. With the indent, `emela test` does not take the `left` and `right`
+# of one case for those of the whole test.
+fn indent(text: String) -> String {
+  text.split("\n").map(|line| "    #{line}").join("\n")
 }

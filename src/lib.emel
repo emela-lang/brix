@@ -1,2 +1,2 @@
-## Tests helpers for Emela: `Brix.Assert` checks the contents of an Option, and `Brix.Pbt.Gen` with
-## `Brix.Pbt.Property` run property-based tests with shrinking.
+## Test helpers for Emela: `Brix.Assert` has the checks that a plain `assert` cannot make or
+## explain, and `Brix.Pbt.Gen` with `Brix.Pbt.Property` run property-based tests with shrinking.

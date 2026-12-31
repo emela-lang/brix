@@ -1,0 +1,105 @@
+import Assert
+import Std.State.{State}
+
+error Unreadable(text: String) derive Show
+
+@test
+fn near_allows_the_tolerance_itself_on_both_sides() {
+  Assert.near(0.1 + 0.2, 0.3, within: 1.0e-9)
+  Assert.near(1.5, 1.0, within: 0.5)
+  Assert.near(1.0, 1.5, within: 0.5)
+  Assert.near(-2.0, -2.0, within: 0.0)
+}
+
+@test
+fn near_shows_the_value_and_how_far_off_it_is() {
+  assert Assert.defect(|| Assert.near(1.75, 1.5, within: 0.125))
+    == "Assert.near: expected 1.5 within 0.125, got 1.75 (0.25 away)"
+  assert Assert.defect(|| Assert.near(-1.75, -1.5, within: 0.125))
+    == "Assert.near: expected -1.5 within 0.125, got -1.75 (0.25 away)"
+}
+
+@test
+fn near_takes_equal_infinities_but_never_nan() {
+  infinity = 1.0 / 0.0
+  nan = 0.0 / 0.0
+  Assert.near(infinity, infinity, within: 0.5)
+  Assert.contains(Assert.defect(|| Assert.near(1.5, infinity, within: 0.5)), "got 1.5")
+  Assert.contains(Assert.defect(|| Assert.near(nan, nan, within: 0.5)), "got NaN")
+  Assert.contains(Assert.defect(|| Assert.near(nan, 1.5, within: infinity)), "got NaN")
+  Assert.contains(Assert.defect(|| Assert.near(1.5, 1.75, within: nan)), "within NaN")
+}
+
+@test
+fn contains_shows_the_whole_text_on_one_line() {
+  Assert.contains("hello world", "o w")
+  Assert.contains("anything", "")
+  assert Assert.defect(|| Assert.contains("first\nsecond", "third"))
+    == "Assert.contains: expected text containing \"third\", got \"first\\nsecond\""
+}
+
+@test
+fn defect_returns_the_message_alone() {
+  assert Assert.defect(|| 1 / 0) == "division by zero"
+  assert Assert.defect(|| panic("no such key")) == "no such key"
+  assert Assert.defect(|| panic("a defect: in the middle")) == "a defect: in the middle"
+  assert Assert.defect(|| panic("defect: at the start")) == "defect: at the start"
+}
+
+@test
+fn defect_accepts_neither_a_value_nor_an_error() {
+  assert Assert.defect(|| Assert.defect(|| 1)) == "Assert.defect: expected a defect, got a value"
+  assert Assert.defect(|| Assert.defect(|| fail Unreadable("x")))
+    == "Assert.defect: expected a defect, got error: Unreadable(text: \"x\")"
+}
+
+@test
+fn each_reports_every_failing_case() {
+  Assert.each([(1, 1), (2, 4)], |(n, square)| {
+    assert n * n == square
+  })
+  message = Assert.defect(
+    || Assert.each([(1, 1), (2, 5), (3, 9), (4, 15)], |(n, square)| {
+      assert n * n == square
+    }),
+  )
+  assert message
+    == [
+      "Assert.each: 2 of 4 cases failed",
+      "  case 1: (2, 5)",
+      "    defect: assertion failed: n * n == square",
+      "      left: 4",
+      "     right: 5",
+      "  case 3: (4, 15)",
+      "    defect: assertion failed: n * n == square",
+      "      left: 16",
+      "     right: 15",
+    ].join("\n")
+}
+
+@test
+fn each_reports_errors_like_defects() {
+  message = Assert.defect(
+    || Assert.each(["1", "two"], |text| {
+      if text != "1" { fail Unreadable(text) }
+    }),
+  )
+  assert message
+    == "Assert.each: 1 of 2 cases failed\n  case 1: \"two\"\n    error: Unreadable(text: \"two\")"
+}
+
+@test
+fn each_does_not_pass_without_cases() {
+  assert Assert.defect(|| Assert.each([], |n: Int| ())) == "Assert.each: no cases"
+}
+
+@test
+fn each_runs_every_case_with_the_effects_of_the_caller() {
+  (_, seen) = State.run([], || {
+    Assert.each([1, 2, 3], |n| {
+      state <- State[List[Int]]
+      state.update(|xs| List.append(xs, [n]))
+    })
+  })
+  assert seen == [1, 2, 3]
+}
