@@ -163,3 +163,135 @@ fn list_tree[A](trees: List[Tree[A]]) -> Tree[List[A]] {
     }
   })
 }
+
+## False or True, equally often. Shrinks toward False.
+pub fn bool() -> Gen[Bool] {
+  element([False, True])
+}
+
+## One of the values, equally often. Shrinks toward the first.
+pub fn element[A](values: List[A]) -> Gen[A] {
+  if List.is_empty(values) { panic("Gen.element: no values") }
+  pick(List.map(values, |value| (1, value)))
+}
+
+## A value of one of the generators, chosen equally often. Shrinks toward the first generator and
+## then within the chosen one.
+pub fn one_of[A](gens: List[Gen[A]]) -> Gen[A] {
+  if List.is_empty(gens) { panic("Gen.one_of: no generators") }
+  flatten(element(gens))
+}
+
+## `one_of` with weights: `(3, a)` is chosen three times as often as `(1, b)`. A generator with the
+## weight 0 is never used, not even by a shrink.
+pub fn frequency[A](weighted: List[(Int, Gen[A])]) -> Gen[A] {
+  flatten(pick(weighted))
+}
+
+fn pick[A](weighted: List[(Int, A)]) -> Gen[A] {
+  total = List.fold(weighted, from: 0, f: |sum, (weight, _)| {
+    if weight < 0 { panic("Gen.frequency: negative weight") }
+    if weight > 2147483647 - sum { panic("Gen.frequency: total weight exceeds Int") }
+    sum + weight
+  })
+  if total == 0 { panic("Gen.frequency: no positive weight") }
+  used = List.filter(weighted, |(weight, _)| weight > 0)
+  Gen(|seed, size| {
+    s = next(seed)
+    index = position(used, Int.shift_right_unsigned(s, 1) % total, 0)
+    (map_tree(int_tree(index, 0), |i| at(used, i)), s)
+  })
+}
+
+# The index of the weight that `n` falls on.
+fn position[A](weighted: List[(Int, A)], n: Int, index: Int) -> Int {
+  weighted match {
+    [(weight, _), ..rest] -> if n < weight { index } else { position(rest, n - weight, index + 1) }
+    []                    -> panic("unreachable")
+  }
+}
+
+fn at[A](weighted: List[(Int, A)], index: Int) -> A {
+  List.get(weighted, index) match {
+    Some((_, value)) -> value
+    None             -> panic("unreachable")
+  }
+}
+
+fn flatten[A](gens: Gen[Gen[A]]) -> Gen[A] {
+  Gen(|seed, size| {
+    (choice, s) = sample(gens, seed, size)
+    flatten_tree(choice, s, size)
+  })
+}
+
+# Shrinks to the samples of the earlier choices from the same seed, then within the chosen one.
+fn flatten_tree[A](choice: Tree[Gen[A]], seed: Int, size: Int) -> (Tree[A], Int) {
+  (tree, rest) = sample(choice.value, seed, size)
+  shrinks = || {
+    others = List.map(choice.children(), |child| {
+      (other, _) = flatten_tree(child, seed, size)
+      other
+    })
+    List.append(others, tree.children())
+  }
+  (Tree(tree.value, shrinks), rest)
+}
+
+# In the order that text shrinks: from the simplest.
+const PRINTABLE: String = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+
+# Line breaks and other controls, a combining mark, and characters shown as a space or not at all.
+const SPECIAL: String = "\n\r\t\u{0}\u{1b}\u{7f}\u{a0}\u{301}\u{200d}\u{2028}\u{feff}"
+
+## Text of 0..size code points, mostly printable ASCII. Any code point can occur. Shrinks toward
+## shorter text and toward "a".
+pub fn string() -> Gen[String] {
+  map(list(character()), String.concat)
+}
+
+# One code point. A shown String does not escape invisible characters outside ASCII, so the visible
+# "é", "あ" and "😀" come first. `int_between` favors its ends, which here are the first and the last
+# code points of each length in UTF-8 and those next to the surrogates. The code points above U+FFFF
+# are split in two because `int_between` never gives 3 in 8 values of a range of exactly 2^20.
+fn character() -> Gen[String] {
+  frequency(
+    [
+      (25, characters_of(PRINTABLE)),
+      (1, one_of([constant("é"), code_point_between(0x80, 0x7FF)])),
+      (
+        1,
+        one_of(
+          [constant("あ"), code_point_between(0x800, 0xD7FF), code_point_between(0xE000, 0xFFFF)],
+        ),
+      ),
+      (
+        1,
+        one_of(
+          [
+            constant("😀"),
+            code_point_between(0x10000, 0x3FFFF),
+            code_point_between(0x40000, 0x10FFFF),
+          ],
+        ),
+      ),
+      (3, characters_of(SPECIAL)),
+      (1, code_point_between(0, 0x1F)),
+    ],
+  )
+}
+
+fn characters_of(text: String) -> Gen[String] {
+  element(List.map(String.code_points(text), character_from))
+}
+
+fn code_point_between(min: Int, max: Int) -> Gen[String] {
+  map(int_between(min, max), character_from)
+}
+
+fn character_from(point: Int) -> String {
+  String.from_code_point(point) match {
+    Some(c) -> c
+    None    -> panic("Gen.string: invalid Unicode scalar value")
+  }
+}

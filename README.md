@@ -63,12 +63,54 @@ defect: assertion failed: List.length(xs) < 3
 | Module | Contents |
 |---|---|
 | `Brix.Assert` | `some(value)` returns the contents of `Some` and fails on `None`; `none(value)` fails on `Some`, showing its contents |
-| `Brix.Pbt.Gen` | `Gen[A]` generators and their shrink trees: `int`, `int_between`, `constant`, `map`, `pair`, `list`, and `sample` to run one |
+| `Brix.Pbt.Gen` | `Gen[A]` generators and their shrink trees: `int`, `int_between`, `bool`, `string`, `element`, `one_of`, `frequency`, `constant`, `map`, `pair`, `list`, and `sample` to run one |
 | `Brix.Pbt.Property` | `check(gen, f)` runs `f` on generated values; `check_with(gen, config, f)` with a `Config` (`seed`, `cases`, `max_size`, `shrink_limit`) |
 
 Generators are pure values driven by a seed (xorshift32), so a run is the same on every target and
 every time. An error or a defect in `f` fails the case; a failing generator is reported apart from
 a failing property.
+
+## Generators
+
+`Gen.element(values)` picks a value from a list and `Gen.one_of(gens)` a generator, all equally
+often. `Gen.frequency(weighted)` takes pairs of a weight and a generator, and picks in proportion to
+the weights. All three shrink toward the first in the list, so put the simplest there. A recursive
+value then shrinks to a leaf:
+
+```emela
+# test/calc_test.emel
+import Brix.Pbt.Gen.{Gen}
+import Brix.Pbt.Property
+import Calc.{Expr, Number, Subtract}
+
+fn expr(depth: Int) -> Gen[Expr] {
+  number = Gen.int_between(0, 99) |> Gen.map(|n| Number(n))
+  if depth == 0 {
+    number
+  } else {
+    sub = expr(depth - 1)
+    subtract = Gen.pair(sub, sub) |> Gen.map(|(a, b)| Subtract(a, b))
+    Gen.frequency([(1, number), (2, subtract)])
+  }
+}
+
+@test
+fn parse_reads_back_what_print_writes() {
+  Property.check(expr(4), |e| {
+    assert Calc.parse(Calc.print(e)) == e
+  })
+}
+```
+
+`depth` ends the recursion: a generator is built in full before it makes a value.
+
+`Gen.string()` makes text of up to `size` code points. Most are printable ASCII; the others are
+control characters, combining marks and the rest of Unicode. To choose the characters, join a list
+of them:
+
+```emela
+Gen.list(Gen.element(["a", "b", ","])) |> Gen.map(String.concat)
+```
 
 ## Testing
 

@@ -1,0 +1,171 @@
+import Pbt.Gen.{Gen, Tree}
+import Pbt.Property
+import Std.Exit.{Success, Failure}
+import Std.Cause
+
+fn defect[A](f: fn() -> A fails {} uses {}) -> String {
+  Exit.attempt(f) match {
+    Success(_)     -> panic("expected a defect")
+    Failure(cause) -> Cause.to_string(cause)
+  }
+}
+
+fn draw[A](gen: Gen[A], seed: Int) -> Tree[A] {
+  (tree, _) = Gen.sample(gen, seed, 17)
+  tree
+}
+
+fn children[A](tree: Tree[A]) -> List[A] {
+  List.map(tree.children(), |child| child.value)
+}
+
+fn counts(gen: Gen[Int]) -> List[Int] {
+  (_, values) = List.fold(List.range(0, 4096), (20261013, []), |(seed, xs), _| {
+    (tree, rest) = Gen.sample(gen, seed, 0)
+    (rest, [tree.value, ..xs])
+  })
+  List.map([0, 1, 2, 3], |i| List.length(List.filter(values, |x| x == i)))
+}
+
+fn near(actual: List[Int], expected: List[Int]) {
+  List.each(List.zip(actual, expected), |(a, b)| assert Int.abs(a - b) < 150)
+}
+
+@test
+fn choices_follow_the_weights_without_favoring_the_ends() {
+  values = [0, 1, 2, 3]
+  near(counts(Gen.element(values)), [1024, 1024, 1024, 1024])
+  near(counts(Gen.one_of(List.map(values, |i| Gen.constant(i)))), [1024, 1024, 1024, 1024])
+  near(counts(Gen.map(Gen.bool(), |b| if b { 1 } else { 0 })), [2048, 2048, 0, 0])
+  weighted = [(1, Gen.constant(0)), (2, Gen.constant(1)), (4, Gen.constant(2))]
+  near(counts(Gen.frequency(weighted)), [585, 1170, 2341, 0])
+}
+
+@test
+fn choices_shrink_by_halving_the_distance_to_the_first_position() {
+  List.each(List.range(1, 20), |seed| {
+    tree = draw(Gen.bool(), seed)
+    assert children(tree) == (if tree.value { [False] } else { [] })
+  })
+  values = List.range(0, 256)
+  expected = [0, 128, 192, 224, 240, 248, 252, 254]
+  assert children(draw(Gen.element(values), 30)) == expected
+  assert children(draw(Gen.one_of(List.map(values, |i| Gen.constant(i))), 30)) == expected
+}
+
+@test
+fn earlier_choices_reuse_the_seed_and_size_before_the_selected_value_shrinks() {
+  first = Gen(|seed, size| (Gen.leaf(seed + size), seed))
+  last = Gen(|seed, size| (Tree(seed, || [Gen.leaf(-1)]), Gen.next(seed)))
+  ignored = Gen(|seed, size| panic("zero weight"))
+  weighted = Gen.frequency([(0, ignored), (1, first), (0, ignored), (99999, last)])
+  List.each([Gen.one_of([first, last]), weighted], |gen| {
+    (tree, rest) = Gen.sample(gen, 2, 17)
+    assert tree.value == Gen.next(2)
+    assert rest == Gen.next(Gen.next(2))
+    assert children(tree) == [tree.value + 17, -1]
+  })
+  assert draw(Gen.frequency([(2147483647, first), (0, ignored)]), 2).value == Gen.next(2) + 17
+}
+
+@test
+fn invalid_choices_fail_at_construction() {
+  empty: List[Int] = []
+  gens: List[Gen[Int]] = []
+  weights: List[(Int, Gen[Int])] = []
+  g = Gen.constant(1)
+  assert String.contains(defect(|| Gen.element(empty)), "Gen.element: no values")
+  assert String.contains(defect(|| Gen.one_of(gens)), "Gen.one_of: no generators")
+  assert String.contains(defect(|| Gen.frequency(weights)), "Gen.frequency: no positive weight")
+  assert String.contains(defect(|| Gen.frequency([(0, g)])), "Gen.frequency: no positive weight")
+  assert String.contains(
+    defect(|| Gen.frequency([(2, g), (-1, g)])),
+    "Gen.frequency: negative weight",
+  )
+  assert String.contains(
+    defect(|| Gen.frequency([(2147483647, g), (1, g)])),
+    "Gen.frequency: total weight exceeds Int",
+  )
+}
+
+enum Expr {
+  Unit
+  Add(Expr, Expr)
+}
+
+fn expr(depth: Int) -> Gen[Expr] {
+  unit = Gen.constant(Unit)
+  if depth == 0 {
+    unit
+  } else {
+    sub = expr(depth - 1)
+    sum = Gen.pair(sub, sub) |> Gen.map(|(a, b)| Add(a, b))
+    Gen.frequency([(1, unit), (2, sum)])
+  }
+}
+
+@test
+fn recursive_expressions_shrink_to_a_leaf() {
+  tree = draw(expr(4), 3)
+  assert (tree.value match {
+    Add(..) -> True
+    _       -> False
+  })
+  assert (List.head(children(tree)) match {
+    Some(Unit) -> True
+    _          -> False
+  })
+}
+
+@test
+fn strings_have_list_lengths_in_code_points_and_cover_scalar_boundaries() {
+  gen = Gen.string()
+  lengths = Gen.list(Gen.constant(0))
+  points = List.range(1, 501) |> List.flat_map(|seed| {
+    size = seed % 101
+    (text, _) = Gen.sample(gen, seed, size)
+    (xs, _) = Gen.sample(lengths, seed, size)
+    cs = String.code_points(text.value)
+    assert List.length(cs) == List.length(xs.value)
+    assert List.length(cs) <= size
+    cs
+  })
+  printable = List.filter(points, |c| c >= 32 && c < 127)
+  percent = List.length(printable) * 100 / List.length(points)
+  assert percent >= 75 && percent <= 85
+  edges = [0x301, 0x200D, 0x80, 0x7FF, 0x800, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x10FFFF]
+  List.each(List.append(List.range(0, 128), edges), |c| {
+    assert List.any(points, |p| p == c)
+  })
+}
+
+fn shrinks_to(seed: Int, expected: String, fails_on: fn(List[Int]) -> Bool fails {} uses {}) {
+  cfg = Property.Config(seed:, ..Property.config())
+  msg = defect(
+    || Property.check_with(Gen.string(), cfg, |s| assert !fails_on(String.code_points(s))),
+  )
+  assert String.contains(msg, "counterexample: #{inspect(expected)}\n")
+}
+
+@test
+fn strings_shrink_to_short_visible_counterexamples() {
+  List.each([1, 2, 3, 20261013], |seed| {
+    shrinks_to(seed, "a", |cs| !List.is_empty(cs))
+    shrinks_to(seed, "\n", |cs| List.any(cs, |c| c == 10))
+    shrinks_to(seed, "é", |cs| List.any(cs, |c| c >= 128))
+    shrinks_to(seed, "あ", |cs| List.any(cs, |c| c >= 0x800))
+    shrinks_to(seed, "😀", |cs| List.any(cs, |c| c >= 0x10000))
+    shrinks_to(seed, "0", |cs| List.any(cs, |c| c >= 48 && c <= 57))
+    shrinks_to(seed, "\"", |cs| List.any(cs, |c| c == 34))
+    shrinks_to(seed, "aaaa", |cs| List.length(cs) >= 4)
+  })
+}
+
+@test
+fn fixed_seeds_give_the_same_strings_on_every_target() {
+  assert draw(Gen.string(), 5).value == "x3\u{10FFFF}q"
+  assert draw(Gen.string(), 3).value == "&U\u{30F}P25x😀\u{200D})r7\r"
+  # A single `int_between` over the code points above U+FFFF never gives this one.
+  (rare, _) = Gen.sample(Gen.string(), 4330888, 1)
+  assert rare.value == "\u{10001}"
+}
